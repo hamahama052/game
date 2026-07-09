@@ -70,6 +70,14 @@
       image-rendering: pixelated;
     }
 
+    .camera-feed {
+      position: fixed;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
     #board {
       background:
         linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
@@ -193,6 +201,21 @@
       display: flex;
       flex-wrap: wrap;
       gap: 10px;
+    }
+
+    .camera-status {
+      width: 100%;
+      color: var(--muted);
+      font-size: 0.84rem;
+      line-height: 1.45;
+    }
+
+    .camera-status.is-on {
+      color: var(--accent);
+    }
+
+    .camera-status.is-error {
+      color: var(--danger);
     }
 
     button {
@@ -328,6 +351,7 @@
   </style>
 </head>
 <body>
+  <video id="cameraFeed" class="camera-feed" autoplay playsinline muted></video>
   <main>
     <section class="game-shell" aria-label="テトリスの盤面">
       <div class="board-wrap">
@@ -370,6 +394,8 @@
           <div class="actions">
             <button id="startButton" type="button">Start</button>
             <button id="pauseButton" class="secondary" type="button">Pause</button>
+            <button id="cameraButton" class="secondary" type="button">Camera</button>
+            <span id="cameraStatus" class="camera-status">Camera off</span>
           </div>
         </div>
       </div>
@@ -431,6 +457,9 @@
     const levelEl = document.getElementById("level");
     const startButton = document.getElementById("startButton");
     const pauseButton = document.getElementById("pauseButton");
+    const cameraButton = document.getElementById("cameraButton");
+    const cameraStatus = document.getElementById("cameraStatus");
+    const cameraFeed = document.getElementById("cameraFeed");
     const overlay = document.getElementById("overlay");
     const overlayTitle = document.getElementById("overlayTitle");
     const overlayText = document.getElementById("overlayText");
@@ -448,6 +477,8 @@
     let isRunning = false;
     let isPaused = false;
     let isGameOver = false;
+    let cameraReady = false;
+    let cameraStarting = false;
 
     function createBoard() {
       return Array.from({ length: ROWS }, () => Array(COLS).fill(EMPTY));
@@ -470,14 +501,51 @@
       ctx.globalAlpha = alpha;
       const px = x * size;
       const py = y * size;
-      const gradient = ctx.createLinearGradient(px, py, px + size, py + size);
-      gradient.addColorStop(0, lighten(color, 0.28));
-      gradient.addColorStop(1, color);
-      ctx.fillStyle = gradient;
-      ctx.fillRect(px + 1, py + 1, size - 2, size - 2);
+
+      if (cameraReady && cameraFeed.videoWidth && alpha > 0.45) {
+        drawCameraCell(ctx, px, py, size, color);
+      } else {
+        const gradient = ctx.createLinearGradient(px, py, px + size, py + size);
+        gradient.addColorStop(0, lighten(color, 0.28));
+        gradient.addColorStop(1, color);
+        ctx.fillStyle = gradient;
+        ctx.fillRect(px + 1, py + 1, size - 2, size - 2);
+      }
+
       ctx.strokeStyle = "rgba(255,255,255,0.22)";
       ctx.lineWidth = 1;
       ctx.strokeRect(px + 1.5, py + 1.5, size - 3, size - 3);
+      ctx.restore();
+    }
+
+    function drawCameraCell(ctx, px, py, size, color) {
+      const pad = Math.max(2, size * 0.08);
+      const inner = size - pad * 2;
+      const videoW = cameraFeed.videoWidth;
+      const videoH = cameraFeed.videoHeight;
+      const crop = Math.min(videoW, videoH);
+      const sx = (videoW - crop) / 2;
+      const sy = (videoH - crop) / 2;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(px + pad, py + pad, inner, inner);
+      ctx.clip();
+      ctx.translate(px + size - pad, py + pad);
+      ctx.scale(-1, 1);
+      ctx.drawImage(cameraFeed, sx, sy, crop, crop, 0, 0, inner, inner);
+      ctx.restore();
+
+      ctx.save();
+      ctx.globalCompositeOperation = "multiply";
+      ctx.fillStyle = color;
+      ctx.fillRect(px + pad, py + pad, inner, inner);
+      ctx.restore();
+
+      ctx.save();
+      ctx.globalCompositeOperation = "screen";
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      ctx.fillRect(px + pad, py + pad, inner, inner);
       ctx.restore();
     }
 
@@ -526,6 +594,47 @@
           if (cell) drawCell(nextCtx, offsetX + x, offsetY + y, size, next.color);
         });
       });
+    }
+
+    async function startCamera() {
+      if (cameraReady || cameraStarting) return;
+      cameraStarting = true;
+      setCameraStatus("Camera starting...", "");
+
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error("このブラウザではカメラを起動できません");
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: "user",
+            width: { ideal: 640 },
+            height: { ideal: 640 }
+          },
+          audio: false
+        });
+
+        cameraFeed.srcObject = stream;
+        await cameraFeed.play();
+        cameraReady = true;
+        cameraButton.textContent = "Camera On";
+        setCameraStatus("Camera on", "is-on");
+        drawNext();
+        draw();
+      } catch (error) {
+        cameraReady = false;
+        cameraButton.textContent = "Camera";
+        setCameraStatus("Camera unavailable", "is-error");
+        console.warn(error);
+      } finally {
+        cameraStarting = false;
+      }
+    }
+
+    function setCameraStatus(text, stateClass) {
+      cameraStatus.textContent = text;
+      cameraStatus.className = `camera-status ${stateClass}`.trim();
     }
 
     function collide(piece) {
@@ -681,6 +790,7 @@
     }
 
     function startGame() {
+      startCamera();
       board = createBoard();
       score = 0;
       lines = 0;
@@ -783,6 +893,7 @@
 
     startButton.addEventListener("click", startGame);
     pauseButton.addEventListener("click", togglePause);
+    cameraButton.addEventListener("click", startCamera);
     overlayButton.addEventListener("click", () => {
       if (isPaused) togglePause();
       else startGame();
@@ -798,4 +909,3 @@
   </script>
 </body>
 </html>
-
